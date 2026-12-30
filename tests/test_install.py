@@ -83,6 +83,78 @@ class InstallerTests(unittest.TestCase):
                     self.assertIn("install", result.stdout)
                     self.assertEqual(snapshot(self.home), before)
 
+    def test_list_is_read_only_and_matches_the_full_install(self):
+        before = snapshot(self.home)
+        result = self.install("--list")
+        self.assert_success(result)
+        modules = [line.split()[0] for line in result.stdout.splitlines()]
+        self.assertEqual(len(set(modules)), 10)
+        self.assertEqual(snapshot(self.home), before)
+        self.assert_success(self.install("--only", ",".join(reversed(modules))))
+        self.assert_payload()
+
+    def test_selective_install_uses_union_in_canonical_order_and_backs_up_once(self):
+        profile = self.root / "terminal profile"
+        profile.write_bytes(b"# terminal\r\n\r\nnvim\r\nkitty")
+        for name in ("i3", "kitty", "nvim"):
+            directory = self.home / ".config" / name
+            directory.mkdir(parents=True)
+            (directory / "local").write_text("original")
+        unselected = self.home / ".config/i3"
+        before = snapshot(unselected)
+        args = ("--only", "nvim,kitty", "--profile", profile.name, "--only", "nvim")
+        dry = self.install("--dry-run", *args)
+        self.assert_success(dry)
+        self.assertFalse((self.home / ".dotfiles-backup").exists())
+        result = self.install(*args)
+        self.assert_success(result)
+        targets = [line.split(".config/")[-1] for line in result.stdout.splitlines()
+                   if line.startswith("install")]
+        self.assertEqual(targets, ["kitty", "nvim"])
+        self.assertEqual(before, snapshot(unselected))
+        self.assertFalse((self.home / ".xprofile").exists())
+        self.assertNotIn("firefox", result.stdout)
+        backup, = (self.home / ".dotfiles-backup").iterdir()
+        for name in targets:
+            self.assertEqual((backup / ".config" / name / "local").read_text(), "original")
+            self.assertFalse((self.home / ".config" / name / "local").exists())
+
+    def test_invalid_selections_never_fall_back_to_full_install(self):
+        profile = self.root / "profile"
+        before = snapshot(self.home)
+        for args in (("--only",), ("--only", ""), ("--only", "nvim,,kitty"),
+                     ("--only", ",i3"), ("--only", "i3,"), ("--only", "nvim\nextra"),
+                     ("--only", "*"), ("--profile", "missing"), ("--only", "gtk,unknown")):
+            with self.subTest(args=args):
+                self.assertNotEqual(self.install("--no-backup", *args).returncode, 0)
+                self.assertEqual(snapshot(self.home), before)
+        for data in ("", "# comment\n", "i3\n$(touch injected)\n", "../nvim"):
+            with self.subTest(data=data):
+                profile.write_text(data)
+                self.assertNotEqual(self.install("--only", "gtk", "--profile", profile).returncode, 0)
+                self.assertFalse((self.root / "injected").exists())
+                self.assertEqual(snapshot(self.home), before)
+
+    def test_group_preflight_and_unselected_missing_sources(self):
+        source = self.repo / "home"
+        shutil.rmtree(source / ".config/nvim")
+        shutil.rmtree(source / ".config/mozilla")
+        self.assert_success(self.install("--only", "gtk,qt,fcitx5", "--no-backup"))
+        for path in (".gtkrc-2.0", ".config/gtk-3.0", ".config/gtk-4.0", ".config/Kvantum",
+                     ".config/qt5ct", ".config/qt6ct", ".config/fcitx5",
+                     ".local/share/fcitx5/themes/everforest"):
+            self.assertTrue((self.home / path).exists(), path)
+        before = snapshot(self.home)
+        shutil.rmtree(source / ".config/qt6ct")
+        self.assertNotEqual(self.install("--only", "i3,qt").returncode, 0)
+        self.assertEqual(snapshot(self.home), before)
+
+    def test_desktop_example_is_valid_and_skips_private_apps(self):
+        result = self.install("--profile", REPO / "profiles/desktop.txt", "--list")
+        self.assert_success(result)
+        self.assertEqual([row.split()[0] for row in result.stdout.splitlines()],
+                         ["xprofile", "i3", "rofi", "dunst", "fcitx5", "gtk", "qt"])
+
     def test_fresh_install_from_other_working_directory_and_spaced_paths(self):
         self.assert_success(self.install())
         self.assert_payload()

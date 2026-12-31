@@ -125,7 +125,12 @@ backup_if_exists() {
     return 0
   fi
 
-  local rel="${target#"${HOME_DIR}"/}"
+  local rel
+  case "$target" in
+    "${HOME_DIR}/"*) rel="${target#"${HOME_DIR}/"}" ;;
+    /*) rel="external/${target#/}" ;;
+    *) printf 'Backup target must be absolute: %s\n' "$target" >&2; return 1 ;;
+  esac
   local backup_path="${BACKUP_ROOT}/${rel}"
   log_action "backup" "${target} -> ${backup_path}"
 

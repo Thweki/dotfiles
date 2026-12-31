@@ -119,6 +119,19 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual((backup / ".config" / name / "local").read_text(), "original")
             self.assertFalse((self.home / ".config" / name / "local").exists())
 
+    def test_backup_matches_a_home_with_literal_pattern_characters(self):
+        home = self.root / "work [1] ? *"
+        home.mkdir()
+        self.env["HOME"] = str(home)
+        path = home / ".config/kitty"
+        path.mkdir(parents=True)
+        (path / "local").write_text("saved")
+        self.assert_success(self.install("--only", "kitty"))
+        backup, = (home / ".dotfiles-backup").iterdir()
+        self.assertEqual((backup / ".config/kitty/local").read_text(), "saved")
+        self.assertTrue((path / "kitty.conf").is_file())
+        self.assertFalse((home / ".xprofile").exists())
+
     def test_invalid_selections_never_fall_back_to_full_install(self):
         profile = self.root / "profile"
         before = snapshot(self.home)

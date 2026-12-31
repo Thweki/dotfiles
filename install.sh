@@ -5,16 +5,27 @@ set -euo pipefail
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HOME_DIR="${HOME}"
 SOURCE_HOME="${REPO_DIR}/home"
-BACKUP_ROOT="${HOME_DIR}/.dotfiles-backup/$(date +%Y%m%d-%H%M%S)"
+BACKUP_ROOT=""
+LIST_MODULES=0
+MODULES=(xprofile i3 kitty rofi dunst fcitx5 gtk qt nvim firefox)
+SELECTED=()
+INSTALL_PATHS=()
+SOURCE_FILES=()
+SOURCE_DIRS=()
+FIREFOX=0
 DRY_RUN=0
 NO_BACKUP=0
 
 usage() {
   cat <<'EOF'
 用法:
-  ./install.sh [--dry-run] [--no-backup]
+  ./install.sh [--only 模块,模块] [--profile 文件] [--dry-run] [--no-backup]
+  ./install.sh --list
 
 参数:
+  --list       列出可选模块和对应路径
+  --only       只安装这些模块，逗号分隔，可重复
+  --profile    读取纯文本模块清单，每行一个模块，可与 --only 合用
   --dry-run    仅显示将要执行的动作，不实际修改文件
   --no-backup  覆盖已有文件时不创建备份
   -h, --help   显示帮助
@@ -33,9 +44,59 @@ run_cmd() {
   "$@"
 }
 
+select_module() {
+  local name
+  for name in "${MODULES[@]}"; do
+    if [[ "$name" == "$1" ]]; then
+      SELECTED+=("$name")
+      return 0
+    fi
+  done
+  printf '未知模块 %q，请用 --list 查看。\n' "$1" >&2
+  return 1
+}
+
+read_profile() {
+  local path="$1" line before=${#SELECTED[@]}
+  if [[ ! -f "$path" || ! -r "$path" ]]; then
+    printf '无法读取模块清单 %q\n' "$path" >&2
+    return 1
+  fi
+  # Profiles are data. Reject anything other than a literal module name.
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%$'\r'}"
+    [[ "$line" =~ ^[[:space:]]*(#.*)?$ ]] && continue
+    select_module "$line"
+  done < "$path"
+  if (( ${#SELECTED[@]} == before )); then
+    printf '模块清单为空 %q\n' "$path" >&2
+    return 1
+  fi
+}
+
 parse_args() {
+  local item
+  local -a items
   while [ "$#" -gt 0 ]; do
     case "$1" in
+      --list) LIST_MODULES=1 ;;
+      --only|--profile)
+        if [[ -z "${2:-}" ]]; then
+          printf '%s 缺少参数\n' "$1" >&2
+          return 1
+        fi
+        if [[ "$1" == --profile ]]; then
+          read_profile "$2"
+        else
+          if [[ "$2" == ,* || "$2" == *, || "$2" == *,,* || "$2" == *$'\n'* ]]; then
+            printf '无效的模块列表 %q\n' "$2" >&2
+            return 1
+          fi
+          IFS=, read -r -a items <<< "$2"
+          for item in "${items[@]}"; do select_module "$item"; done
+        fi
+        shift
+        ;;
       --dry-run) DRY_RUN=1 ;;
       --no-backup) NO_BACKUP=1 ;;
       -h|--help)
@@ -64,7 +125,12 @@ backup_if_exists() {
     return 0
   fi
 
-  local rel="${target#${HOME_DIR}/}"
+  local rel
+  case "$target" in
+    "${HOME_DIR}/"*) rel="${target#"${HOME_DIR}/"}" ;;
+    /*) rel="external/${target#/}" ;;
+    *) printf 'Backup target must be absolute: %s\n' "$target" >&2; return 1 ;;
+  esac
   local backup_path="${BACKUP_ROOT}/${rel}"
   log_action "backup" "${target} -> ${backup_path}"
 
@@ -150,67 +216,83 @@ install_firefox_profile() {
   cp -a "${template_root}/chrome/userContent.css" "${target_profile}/chrome/userContent.css"
 }
 
+# One mapping drives listing, preflight and copying. The order is independent
+# of the order in which modules appear in user-provided profiles.
+plan_module() {
+  local module="$1"
+  local -a files=() dirs=()
+  case "$module" in
+    xprofile) files=(.xprofile) ;;
+    i3|kitty|rofi|dunst|nvim) dirs=(".config/$module") ;;
+    fcitx5) dirs=(.config/fcitx5 .local/share/fcitx5/themes/everforest) ;;
+    gtk) files=(.gtkrc-2.0); dirs=(.config/gtk-3.0 .config/gtk-4.0) ;;
+    qt) dirs=(.config/Kvantum .config/qt5ct .config/qt6ct) ;;
+    firefox)
+      FIREFOX=1
+      local template=.config/mozilla/firefox/profile-template
+      files=("$template/user.js" "$template/chrome/userChrome.css" "$template/chrome/userContent.css")
+      ;;
+    *) return 1 ;;
+  esac
+  if (( LIST_MODULES )); then
+    if [[ "$module" == firefox ]]; then
+      printf '%-10s %s\n' "$module" '默认 Firefox 配置中的 user.js、chrome/userChrome.css 和 chrome/userContent.css'
+    else
+      local -a paths=("${files[@]}" "${dirs[@]}")
+      printf '%-10s %s\n' "$module" "${paths[*]}"
+    fi
+    return 0
+  fi
+  SOURCE_FILES+=("${files[@]}")
+  SOURCE_DIRS+=("${dirs[@]}")
+  if [[ "$module" != firefox ]]; then
+    INSTALL_PATHS+=("${files[@]}" "${dirs[@]}")
+  fi
+}
+
 main() {
   parse_args "$@"
+  local module selected rel
+  if (( ${#SELECTED[@]} == 0 )); then SELECTED=("${MODULES[@]}"); fi
+  for module in "${MODULES[@]}"; do
+    for selected in "${SELECTED[@]}"; do
+      if [[ "$selected" == "$module" ]]; then
+        plan_module "$module"
+        break
+      fi
+    done
+  done
+  if (( LIST_MODULES )); then return 0; fi
 
-  local config_dirs=(
-    ".config/i3"
-    ".config/kitty"
-    ".config/rofi"
-    ".config/dunst"
-    ".config/fcitx5"
-    ".config/gtk-3.0"
-    ".config/gtk-4.0"
-    ".config/Kvantum"
-    ".config/qt5ct"
-    ".config/qt6ct"
-    ".config/nvim"
-  )
-
-  # Check each copy source before moving or deleting any user files.
-  local source_files=(
-    ".xprofile"
-    ".gtkrc-2.0"
-    ".config/mozilla/firefox/profile-template/user.js"
-    ".config/mozilla/firefox/profile-template/chrome/userChrome.css"
-    ".config/mozilla/firefox/profile-template/chrome/userContent.css"
-  )
-  local rel
-  for rel in "${source_files[@]}"; do
+  # Validate the complete selection before touching the first destination.
+  if [[ "$HOME_DIR" != /* || ! -d "$HOME_DIR" || "$HOME_DIR" -ef / ]]; then
+    printf 'HOME 必须是非根目录的现有绝对路径。\n' >&2
+    return 1
+  fi
+  for rel in "${SOURCE_FILES[@]}"; do
     if [ ! -f "${SOURCE_HOME}/${rel}" ]; then
       printf 'Missing or invalid source file: %s\n' "${SOURCE_HOME}/${rel}" >&2
       return 1
     fi
   done
-  for rel in "${config_dirs[@]}" ".local/share/fcitx5/themes/everforest"; do
+  for rel in "${SOURCE_DIRS[@]}"; do
     if [ ! -d "${SOURCE_HOME}/${rel}" ]; then
       printf 'Missing or invalid source directory: %s\n' "${SOURCE_HOME}/${rel}" >&2
       return 1
     fi
   done
-
-  if [ "$DRY_RUN" -eq 0 ] && [ "$NO_BACKUP" -eq 0 ]; then
-    mkdir -p "$BACKUP_ROOT"
+  if (( ! NO_BACKUP )); then
+    BACKUP_ROOT="${HOME_DIR}/.dotfiles-backup/$(date +%Y%m%d-%H%M%S)-XXXXXX"
+    if (( ! DRY_RUN )); then
+      mkdir -p -- "${HOME_DIR}/.dotfiles-backup"
+      BACKUP_ROOT="$(mktemp -d -- "$BACKUP_ROOT")"
+    fi
   fi
-
-  install_path ".xprofile"
-  install_path ".gtkrc-2.0"
-
-  for rel in "${config_dirs[@]}"; do
-    install_path "$rel"
-  done
-
-  backup_if_exists "${HOME_DIR}/.local/share/fcitx5/themes/everforest"
-  log_action "install" "${HOME_DIR}/.local/share/fcitx5/themes/everforest"
-  if [ "$DRY_RUN" -eq 0 ]; then
-    mkdir -p "${HOME_DIR}/.local/share/fcitx5/themes"
-    cp -a "${SOURCE_HOME}/.local/share/fcitx5/themes/everforest" "${HOME_DIR}/.local/share/fcitx5/themes/everforest"
-  fi
-
-  install_firefox_profile
+  for rel in "${INSTALL_PATHS[@]}"; do install_path "$rel"; done
+  if (( FIREFOX )); then install_firefox_profile; fi
 
   printf '\nDone.\n'
-  if [ "$NO_BACKUP" -eq 0 ]; then
+  if (( ! NO_BACKUP && ! DRY_RUN )); then
     printf 'Backups are in %s\n' "$BACKUP_ROOT"
   fi
 }

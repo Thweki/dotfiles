@@ -1,0 +1,8 @@
+# 桌面环境。保留机器已有的 Firefox、Neovim 和终端配置。
+xprofile
+i3
+rofi
+dunst
+fcitx5
+gtk
+qt

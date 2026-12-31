@@ -39,11 +39,27 @@ cd ~/dotfiles
 ./bootstrap-arch.sh --dry-run
 ```
 
+## 为不同机器选择配置
+
+只想同步终端和编辑器时，可以先预览范围，再执行同一份清单。默认不带选择参数时仍安装全部配置。
+
+```bash
+./install.sh --list
+./install.sh --only kitty,nvim --dry-run
+./install.sh --only kitty,nvim
+./install.sh --profile profiles/desktop.txt --only nvim --dry-run
+```
+
+- 用 `--only` 指定逗号分隔的模块名，用 `--profile` 指定相对于当前工作目录的纯文本清单。每行一个模块名，可用空行或以 `#` 开头的注释。不会执行清单中的命令或展开变量。
+- 可以重复传入两个选项，取并集，始终按 `--list` 的顺序安装一次。与 `--list` 合用时只显示选中的模块。拼写错误、空清单和无效参数会在安装前中止。
+- `gtk` 包括 GTK 2/3/4，`qt` 包括 Qt5/6 和 Kvantum，`fcitx5` 同时安装 Everforest 主题。只有选择 `firefox` 才会查找浏览器配置。桌面示例不接管 Firefox 和编辑器。
+- 选择只影响 `install.sh` 复制的配置，不安装软件或自动补选依赖。目标目录仍为整目录替换，建议先用 `--dry-run` 检查路径。
+
 ## `install.sh` 会做什么
 
-- 写入前检查所有复制源的类型（文件或目录）；缺失或类型错误时立即停止，不修改 `$HOME`，演练模式也会执行此检查
+- 写入前检查选中模块的所有复制源的类型（文件或目录）；缺失或类型错误时立即停止，不修改 `$HOME`，演练模式也会执行此检查
 - 创建缺失目录
-- 将已有配置备份到 `~/.dotfiles-backup/<时间戳>/`
+- 将已有配置备份到 `~/.dotfiles-backup/<时间戳>-<随机后缀>/`
 - 将仓库中的配置复制到 `$HOME`
 - 自动检测 Firefox 默认 profile，并安装 `user.js`、`userChrome.css`、`userContent.css`
 
@@ -55,7 +71,7 @@ cd ~/dotfiles
 ## `bootstrap-arch.sh` 会做什么
 
 - 检查当前系统是否为 Arch Linux
-- 使用 `pacman` 安装 [packages-arch.txt](/home/thweki/dotfiles/packages-arch.txt) 中列出的依赖
+- 使用 `pacman` 安装 [packages-arch.txt](packages-arch.txt) 中列出的依赖
 - 安装完成后自动执行 `install.sh`
 
 支持将 `--dry-run` 和 `--no-backup` 透传给 `install.sh`。
@@ -64,13 +80,13 @@ cd ~/dotfiles
 
 依赖列表见：
 
-- [packages-arch.txt](/home/thweki/dotfiles/packages-arch.txt)：必须包
-- [packages-arch-aur.txt](/home/thweki/dotfiles/packages-arch-aur.txt)：可选包与 AUR 包
-- [post-install.md](/home/thweki/dotfiles/post-install.md)：安装后手工步骤
+- [packages-arch.txt](packages-arch.txt)：必须包
+- [packages-arch-aur.txt](packages-arch-aur.txt)：可选包与 AUR 包
+- [post-install.md](post-install.md)：安装后手工步骤
 
 ## 安装完成后
 
-安装后的详细检查项见 [post-install.md](/home/thweki/dotfiles/post-install.md)。
+安装后的详细检查项见 [post-install.md](post-install.md)。
 
 ## CI
 
